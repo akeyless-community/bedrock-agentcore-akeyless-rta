@@ -5,7 +5,9 @@ Mirrors claude-akeyless-connector ``browser-auth.ts``.
 
 from __future__ import annotations
 
+import html
 import json
+import os
 import platform
 import subprocess
 import threading
@@ -100,18 +102,32 @@ def exchange_auth_code(
     return BrowserAuthResult(token=token.strip(), expiration=str(int(expires_at) * 1000))
 
 
+def _validate_browser_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme == "https" and parsed.netloc:
+        return url
+    if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+        return url
+    raise ValueError(f"Refusing to open non-HTTPS URL in browser: {parsed.scheme or 'missing scheme'}")
+
+
 def _open_browser(url: str) -> None:
+    safe_url = _validate_browser_url(url)
     system = platform.system().lower()
     try:
         if system == "darwin":
-            subprocess.run(["open", url], check=False)
+            subprocess.run(["open", safe_url], check=False)
             return
         if system == "windows":
-            subprocess.run(["cmd", "/c", "start", "", url], check=False)
+            startfile = getattr(os, "startfile", None)
+            if callable(startfile):
+                startfile(safe_url)
+            else:
+                webbrowser.open(safe_url)
             return
-        subprocess.run(["xdg-open", url], check=False)
+        subprocess.run(["xdg-open", safe_url], check=False)
     except OSError:
-        webbrowser.open(url)
+        webbrowser.open(safe_url)
 
 
 def authenticate_with_browser(
@@ -144,7 +160,7 @@ def authenticate_with_browser(
             if error:
                 self._write_html(
                     400,
-                    f"<p><strong>Authentication failed.</strong> {error}</p>",
+                    f"<p><strong>Authentication failed.</strong> {html.escape(error)}</p>",
                 )
                 result_box["value"] = RuntimeError(f"Authentication failed: {error}")
                 done.set()
@@ -184,7 +200,7 @@ def authenticate_with_browser(
                 message = str(exc)
                 self._write_html(
                     400,
-                    f"<p><strong>Authentication failed.</strong> {message}</p>",
+                    f"<p><strong>Authentication failed.</strong> {html.escape(message)}</p>",
                 )
                 result_box["value"] = RuntimeError(message)
             done.set()
@@ -193,21 +209,24 @@ def authenticate_with_browser(
             content = f"<html><body>{body}</body></html>".encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
 
+    redirect_uri = f"http://127.0.0.1:{listen_port}"
+    auth_url = _validate_browser_url(
+        build_auth_url(
+            auth_base_url,
+            access_type,
+            access_id.strip(),
+            redirect_uri,
+        )
+    )
+
     server = HTTPServer(("127.0.0.1", listen_port), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-
-    redirect_uri = f"http://127.0.0.1:{listen_port}"
-    auth_url = build_auth_url(
-        auth_base_url,
-        access_type,
-        access_id.strip(),
-        redirect_uri,
-    )
 
     print(
         f"[akeyless-agentcore-rta] Opening browser for {access_type.upper()} login...\n"
@@ -216,6 +235,10 @@ def authenticate_with_browser(
     )
     try:
         _open_browser(auth_url)
+    except ValueError:
+        server.shutdown()
+        server.server_close()
+        raise
     except Exception:  # noqa: BLE001
         print(
             "[akeyless-agentcore-rta] Could not open a browser automatically. "
