@@ -159,3 +159,25 @@ class TestCallbackAuthCode:
         assert str(result) == "Auth code exchange failed (401)"
         assert seen["status"] == 400
         assert "Invalid auth code" in seen["body"]
+
+    def test_error_param_is_html_escaped(self, monkeypatch):
+        def exchange(base, code):
+            raise AssertionError("should not exchange on error callback")
+
+        result, seen = self._login(monkeypatch, "error=%3Cscript%3Ealert(1)%3C%2Fscript%3E", exchange)
+        assert isinstance(result, RuntimeError)
+        assert seen["status"] == 400
+        assert "<script>" not in seen["body"]
+        assert "&lt;script&gt;" in seen["body"]
+
+
+class TestOpenBrowserValidation:
+    def test_rejects_non_https_remote_url(self):
+        from akeyless_agentcore_rta.browser_auth import _validate_browser_url
+
+        with pytest.raises(ValueError, match="non-HTTPS"):
+            _validate_browser_url("http://evil.example.com/login")
+        with pytest.raises(ValueError, match="non-HTTPS"):
+            _validate_browser_url("file:///etc/passwd")
+        assert _validate_browser_url("https://gw.example.com/api/oidc-login") == "https://gw.example.com/api/oidc-login"
+
