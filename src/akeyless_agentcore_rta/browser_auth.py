@@ -214,17 +214,19 @@ def authenticate_with_browser(
             self.end_headers()
             self.wfile.write(content)
 
+    redirect_uri = f"http://127.0.0.1:{listen_port}"
+    auth_url = _validate_browser_url(
+        build_auth_url(
+            auth_base_url,
+            access_type,
+            access_id.strip(),
+            redirect_uri,
+        )
+    )
+
     server = HTTPServer(("127.0.0.1", listen_port), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-
-    redirect_uri = f"http://127.0.0.1:{listen_port}"
-    auth_url = build_auth_url(
-        auth_base_url,
-        access_type,
-        access_id.strip(),
-        redirect_uri,
-    )
 
     print(
         f"[akeyless-agentcore-rta] Opening browser for {access_type.upper()} login...\n"
@@ -233,6 +235,10 @@ def authenticate_with_browser(
     )
     try:
         _open_browser(auth_url)
+    except ValueError:
+        server.shutdown()
+        server.server_close()
+        raise
     except Exception:  # noqa: BLE001
         print(
             "[akeyless-agentcore-rta] Could not open a browser automatically. "

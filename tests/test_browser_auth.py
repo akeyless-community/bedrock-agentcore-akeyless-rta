@@ -120,8 +120,10 @@ class TestCallbackAuthCode:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/?{query}", timeout=5) as resp:
                     seen["status"], seen["body"] = resp.status, resp.read().decode()
+                    seen["cache_control"] = resp.headers.get("Cache-Control")
             except urllib.error.HTTPError as exc:
                 seen["status"], seen["body"] = exc.code, exc.read().decode()
+                seen["cache_control"] = exc.headers.get("Cache-Control")
 
         monkeypatch.setattr(browser_auth, "_open_browser", fake_browser)
         monkeypatch.setattr(browser_auth, "exchange_auth_code", exchange)
@@ -148,6 +150,7 @@ class TestCallbackAuthCode:
         assert calls == [("https://gw.example.com:8000", "code-1")]
         assert result.token == "t-short"
         assert seen["status"] == 200
+        assert seen["cache_control"] == "no-store"
         assert "Authentication succeeded" in seen["body"]
 
     def test_auth_code_rejected(self, monkeypatch):
@@ -167,6 +170,7 @@ class TestCallbackAuthCode:
         result, seen = self._login(monkeypatch, "error=%3Cscript%3Ealert(1)%3C%2Fscript%3E", exchange)
         assert isinstance(result, RuntimeError)
         assert seen["status"] == 400
+        assert seen["cache_control"] == "no-store"
         assert "<script>" not in seen["body"]
         assert "&lt;script&gt;" in seen["body"]
 
@@ -180,4 +184,41 @@ class TestOpenBrowserValidation:
         with pytest.raises(ValueError, match="non-HTTPS"):
             _validate_browser_url("file:///etc/passwd")
         assert _validate_browser_url("https://gw.example.com/api/oidc-login") == "https://gw.example.com/api/oidc-login"
+
+    def test_allows_loopback_http_urls(self):
+        from akeyless_agentcore_rta.browser_auth import _validate_browser_url
+
+        for url in (
+            "http://127.0.0.1:8000/api/oidc-login",
+            "http://localhost:8000/api/oidc-login",
+            "http://[::1]:8000/api/oidc-login",
+        ):
+            assert _validate_browser_url(url) == url
+
+    def test_windows_uses_startfile_with_webbrowser_fallback(self, monkeypatch):
+        from akeyless_agentcore_rta import browser_auth
+
+        opened = []
+        monkeypatch.setattr(browser_auth.platform, "system", lambda: "Windows")
+        monkeypatch.setattr(browser_auth.os, "startfile", lambda url: opened.append(("startfile", url)), raising=False)
+        browser_auth._open_browser("https://gw.example.com/login")
+        assert opened == [("startfile", "https://gw.example.com/login")]
+
+        def failing_startfile(url):
+            raise OSError("no handler")
+
+        monkeypatch.setattr(browser_auth.os, "startfile", failing_startfile, raising=False)
+        monkeypatch.setattr(browser_auth.webbrowser, "open", lambda url: opened.append(("webbrowser", url)))
+        browser_auth._open_browser("https://gw.example.com/login")
+        assert opened[-1] == ("webbrowser", "https://gw.example.com/login")
+
+    def test_authenticate_with_browser_fails_fast_on_non_https_url(self):
+        from akeyless_agentcore_rta.browser_auth import authenticate_with_browser
+
+        with pytest.raises(ValueError, match="non-HTTPS"):
+            authenticate_with_browser(
+                access_type="oidc",
+                auth_base_url="http://evil.example.com:8000",
+                access_id="p-test",
+            )
 
